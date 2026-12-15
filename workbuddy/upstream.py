@@ -962,5 +962,56 @@ class WorkBuddyClient:
         await self._billing_post(credential, paths[kind], device_salt=device_salt)
 
 
+    async def fetch_model_busy(
+        self,
+        credential: WorkBuddyCredential,
+        model_ids: Sequence[str],
+        *,
+        timeout: float = 10.0,
+    ) -> Dict[str, str]:
+        """Read-only model load probe (CN gateway only; global answers 404)."""
+        from .constants import CLIENT_UA
+
+        unique = [model_id for model_id in dict.fromkeys(model_ids) if model_id]
+        levels: Dict[str, str] = {}
+        if not unique:
+            return levels
+        base = chat_base(credential, self.cn_base)
+        origin = "https://www.codebuddy.cn" if region_of(credential.domain) == "cn" else base
+        headers = {
+            "Authorization": f"Bearer {credential.access_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "X-Requested-With": "XMLHttpRequest",
+            "Origin": origin,
+            "Referer": origin + "/",
+            "User-Agent": CLIENT_UA,
+        }
+        allowed = {"idle", "normal", "busy", "congested", "unavailable", "unknown"}
+        for start in range(0, len(unique), 50):
+            batch = unique[start : start + 50]
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"{base}/v2/chat/busy", headers=headers, json={"models": batch}
+                )
+            text = response.text[:ERROR_BODY_LIMIT]
+            if response.status_code >= 400:
+                raise upstream_error_from_response(response.status_code, text)
+            parsed = _parse_json(text)
+            if not isinstance(parsed, dict) or parsed.get("code") not in (0, None):
+                raise upstream_error_from_response(200, text)
+            entries = parsed.get("data")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    model_id = entry.get("model") if isinstance(entry.get("model"), str) else ""
+                    if not model_id:
+                        continue
+                    level = entry.get("busy_level")
+                    levels[model_id] = level if isinstance(level, str) and level in allowed else "unknown"
+        return levels
+
+
 def resolve_catalog_config(config: Optional[Dict[str, Any]]) -> WorkBuddyClient:
     return WorkBuddyClient(config)

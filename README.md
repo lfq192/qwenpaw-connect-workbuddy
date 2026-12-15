@@ -27,6 +27,10 @@
 | 生视频 | `workbuddy_draw_video` 工具：文生视频 / 首尾帧 / 参考素材模式（`/v2/videos/generations` + `/v2/videos/tasks` 轮询），下载到本地 `.mp4`；**默认关闭**（会真实扣费） |
 | 联网搜索 | `workbuddy_web_search` 工具与 `/workbuddy search <query>`：走 WorkBuddy 登录态的 `/agenttool/v1/search` 结构化检索 |
 | 签到 / 福利 | `/workbuddy checkin [cn\|global]` 每日签到；`/workbuddy benefits [cn\|global]` 查看福利活动；`/workbuddy claim <compensation\|gift> [cn\|global]` 领取权益；配置 `auto_checkin: true` 可在启动时自动签到 |
+| 模型繁忙探针 | `/workbuddy busy [cn\|global]` 调用 `/v2/chat/busy` 查看模型实时繁忙程度（国内版提供该接口） |
+| 扫码/浏览器登录 | `/workbuddy login [cn\|global]` 获取授权链接，完成后 `/workbuddy login-status <login_id>` 保存凭据到 vault |
+| 凭据导入导出 | `/workbuddy export <绝对路径> [cn\|global]`（权限 600，含敏感凭据）与 `/workbuddy import <绝对路径>` |
+| CodeBuddy CLI 路线 | 配置 `cli_bridge.enabled: true` 后注册 `codebuddy_ask` 工具与 `/codebuddy` 指令：让本机 CodeBuddy CLI 在指定工作目录跑真实任务；默认只读 `dontAsk`，`--edit` 允许改文件 |
 
 ## 安装
 
@@ -58,6 +62,7 @@ qwenpaw plugin list
 | `auto_checkin` | `false` | 启动时自动执行每日签到 |
 | `video_poll_interval` | `5` | 生视频任务轮询间隔（秒） |
 | `video_poll_timeout` | `540` | 生视频任务轮询总超时（秒） |
+| `cli_bridge` | `{enabled: false}` | CodeBuddy CLI 路线配置：`enabled`、`binary`、`working_dir`、`allowed_dirs`、`permission_mode`、`max_turns`、`timeout_secs`、`model`、`effort`、`append_system_prompt`、`max_reply_chars`、`region_order`、`allow_unattended` |
 
 ## 环境变量
 
@@ -77,6 +82,12 @@ qwenpaw plugin list
 /workbuddy benefits [cn|global]
 /workbuddy claim <compensation|gift> [cn|global]
 /workbuddy search <query>
+/workbuddy busy [cn|global]
+/workbuddy login [cn|global]
+/workbuddy login-status <login_id>
+/workbuddy export <绝对路径> [cn|global]
+/workbuddy import <绝对路径>
+/codebuddy [--edit] [指令]        # 需开启 cli_bridge.enabled
 ```
 
 工具：`workbuddy_credits`、`workbuddy_web_search`（默认开启）；`workbuddy_draw_image`、
@@ -97,8 +108,8 @@ QwenPaw OpenAIProvider/Formatter
 
 - 生图/生视频工具默认关闭：请在 QwenPaw 的工具设置中为需要的 agent 开启 `workbuddy_draw_image`
   / `workbuddy_draw_video`，开启后会真实扣除 WorkBuddy 积分。
-- 尚未移植：CodeBuddy CLI 路线（`codebuddy_ask` / `/codebuddy`）、扫码登录与凭据导入导出、
-  GUI 设置面板、模型可用性实测与繁忙徽标。
+- 尚未移植：GUI 设置面板（请在 QwenPaw 插件配置/命令中使用）、模型可用性实测（真实体积探测）、
+  DSH 的侧边栏/输入框胶囊界面。
 - 图片输入能力沿用目录的 `supportsImages`（`disabledMultimodal: true` 否决）；原插件的手工核验表
   没有移植，可在模型设置里自行调整。
 - 生图 `size: auto` 当前按默认 `1024x1024` 处理，不按输入图尺寸自动推导。

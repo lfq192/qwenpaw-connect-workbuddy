@@ -119,6 +119,149 @@ async def _models_text(region_arg: str) -> str:
     return "\n".join(lines) if lines else "没有可用的 WorkBuddy 区域"
 
 
+async def _export_text(path_arg: str, region_arg: str = "") -> str:
+    from .auth import save_vault_credential
+
+    path_text = (path_arg or "").strip()
+    if not path_text:
+        return "用法: /workbuddy export <绝对文件路径> [cn|global]"
+    target = Path(path_text).expanduser()
+    if not target.is_absolute():
+        return "错误：导出路径必须是绝对路径。"
+    state = get_state()
+    regions = ["cn", "global"]
+    arg = (region_arg or "").strip().lower()
+    if arg in ("cn", "国内", "国内版"):
+        regions = ["cn"]
+    elif arg in ("global", "国际", "国际版"):
+        regions = ["global"]
+    accounts = []
+    seen = set()
+    for region in regions:
+        credentials, _encrypted = load_credentials(state.data_dir, state.config, region=region)
+        for credential in credentials:
+            if credential.account_id in seen:
+                continue
+            seen.add(credential.account_id)
+            accounts.append(
+                {
+                    "auth": {
+                        "accessToken": credential.access_token,
+                        "refreshToken": credential.refresh_token,
+                        "expiresAt": int(credential.expires_at_ms / 1000) if credential.expires_at_ms else 0,
+                        "domain": credential.domain,
+                    },
+                    "account": {
+                        "uid": credential.uid,
+                        **({"uin": credential.uin} if credential.uin else {}),
+                        **({"nickname": credential.nickname} if credential.nickname else {}),
+                        **({"displayName": credential.display_name} if credential.display_name else {}),
+                        **({"enterpriseId": credential.enterprise_id} if credential.enterprise_id else {}),
+                    },
+                }
+            )
+    if not accounts:
+        return "没有可导出的 WorkBuddy 凭据。"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    import os as _os
+    import json as _json
+
+    fd = _os.open(str(target), _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+    with _os.fdopen(fd, "w", encoding="utf-8") as handle:
+        _json.dump({"format": "qwenpaw-connect-workbuddy/credentials/1", "accounts": accounts}, handle, ensure_ascii=False, indent=2)
+    return f"已导出 {len(accounts)} 个账号到 {target}（文件含敏感凭据，请妥善保管）。"
+
+
+async def _import_text(path_arg: str) -> str:
+    from .auth import save_vault_credential
+    from .models import credential_from_mapping
+
+    path_text = (path_arg or "").strip()
+    if not path_text:
+        return "用法: /workbuddy import <绝对文件路径>"
+    source = Path(path_text).expanduser()
+    if not source.is_file():
+        return f"错误：导入文件不存在：{source}"
+    import json as _json
+
+    try:
+        payload = _json.loads(source.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return f"错误：无法解析导入文件：{exc}"
+    if isinstance(payload, dict) and isinstance(payload.get("accounts"), list):
+        items = payload["accounts"]
+    elif isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        items = [payload]
+    else:
+        return "错误：导入文件格式无法识别。"
+    state = get_state()
+    imported = []
+    skipped = 0
+    for item in items:
+        credential = credential_from_mapping(item, source="vault")
+        if credential is None or not credential.access_token:
+            skipped += 1
+            continue
+        credential.source = "vault"
+        credential.refreshed_at_ms = credential.refreshed_at_ms or int(__import__("time").time() * 1000)
+        save_vault_credential(state.data_dir, credential)
+        imported.append(f"{credential.label} ({credential.account_id}, {credential.region})")
+    lines = [f"已导入 {len(imported)} 个账号，跳过 {skipped} 条。"]
+    lines.extend(f"  - {item}" for item in imported)
+    return "\n".join(lines)
+
+
+async def _busy_text(region_arg: str = "") -> str:
+    state = get_state()
+    client = state.client()
+    arg = (region_arg or "").strip().lower()
+    regions = ["cn", "global"] if arg not in ("cn", "global") else [arg]
+    labels = {
+        "idle": "空闲",
+        "normal": "正常",
+        "busy": "轻微拥堵",
+        "congested": "极度拥堵",
+        "unavailable": "不可用",
+        "unknown": "未知",
+    }
+    from .auth import ensure_fresh_credential
+
+    lines: List[str] = []
+    for region in regions:
+        try:
+            credentials, _encrypted = load_credentials(
+                state.data_dir, state.config, region=region
+            )
+        except Exception as exc:
+            lines.append(f"[{region}] 读取凭据失败: {exc}")
+            continue
+        if not credentials:
+            lines.append(f"[{region}] 未找到登录凭据")
+            continue
+        credential = credentials[0]
+        try:
+            credential = await ensure_fresh_credential(
+                credential, state.data_dir, cn_base=client.cn_base
+            )
+            catalog = await client.fetch_catalog(credential, timeout=20.0)
+            levels = await client.fetch_model_busy(
+                credential, [model.id for model in catalog.models]
+            )
+            shown = []
+            for model in catalog.models:
+                level = levels.get(model.id, "unknown")
+                if level in ("unknown", "normal"):
+                    continue
+                shown.append(f"  - {model.id}: {labels.get(level, level)}")
+            lines.append(f"[{region}] 模型繁忙程度（{len(shown)} 条异常）:")
+            lines.extend(shown or ["  - 全部正常/未报告"])
+        except Exception as exc:
+            lines.append(f"[{region}] 繁忙探针失败: {exc}")
+    return "\n".join(lines) if lines else "没有可查询的区域"
+
+
 async def _status_text() -> str:
     state = get_state()
     lines = ["WorkBuddy 插件状态", f"数据目录: {state.data_dir}"]
@@ -173,11 +316,29 @@ async def _workbuddy_command(ctx: Any, args: str):
             text = await run_claim_benefit(kind, region_arg)
         elif command in ("search", "搜索"):
             text = await workbuddy_web_search(rest)
+        elif command in ("busy", "繁忙"):
+            text = await _busy_text(rest)
+        elif command in ("login", "登录"):
+            from .oauth import login_start_text
+
+            text = await login_start_text(rest or "cn")
+        elif command in ("login-status", "login_status", "登录状态"):
+            from .oauth import login_status_text
+
+            text = await login_status_text(rest)
+        elif command in ("export", "导出"):
+            export_parts = rest.split()
+            export_path = export_parts[0] if export_parts else ""
+            export_region = " ".join(export_parts[1:])
+            text = await _export_text(export_path, export_region)
+        elif command in ("import", "导入"):
+            text = await _import_text(rest)
         else:
             text = (
                 "用法: /workbuddy [status|accounts|credits [cn|global]|"
                 "models [cn|global]|checkin [cn|global]|benefits [cn|global]|"
-                "claim <compensation|gift> [cn|global]|search <query>]"
+                "claim <compensation|gift> [cn|global]|search <query>|busy [cn|global]|"
+                "login [cn|global]|login-status <login_id>|export <path> [cn|global]|import <path>]"
             )
     except Exception as exc:
         text = f"WorkBuddy 命令失败: {exc}"
@@ -268,6 +429,36 @@ class WorkBuddyPlugin:
             enabled=False,
             tool_type="network",
         )
+
+        bridge_config = state.config.get("cli_bridge")
+        if not isinstance(bridge_config, dict):
+            bridge_config = state.config.get("cliBridge")
+        cli_enabled = isinstance(bridge_config, dict) and bool(bridge_config.get("enabled"))
+        if cli_enabled:
+            from .cli_bridge import codebuddy_ask
+
+            api.register_tool(
+                tool_name="codebuddy_ask",
+                tool_func=codebuddy_ask,
+                description="调用本机 CodeBuddy CLI 执行真实任务（读文件/跑 git/改代码）并返回结论",
+                icon="🤖",
+                enabled=True,
+                tool_type="shell",
+            )
+
+            async def _codebuddy_command(ctx: Any, args: str):
+                from .cli_bridge import parse_codebuddy_command, run_codebuddy
+
+                prompt, mode, label = parse_codebuddy_command(args)
+                text = await run_codebuddy(prompt=prompt, permission_mode=mode)
+                return _msg(text)
+
+            api.register_slash_command(
+                "codebuddy",
+                _codebuddy_command,
+                category="plugin",
+                help_text="让本机 CodeBuddy CLI 执行一轮任务（/codebuddy 空=评审未提交改动，--edit 允许写）",
+            )
 
         async def _warm_models() -> None:
             try:

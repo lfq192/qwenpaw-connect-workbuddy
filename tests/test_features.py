@@ -62,6 +62,7 @@ class FakeFeatureServer:
         app.router.add_post("/v2/videos/tasks", self._video_task)
         app.router.add_get("/video.mp4", self._video_file)
         app.router.add_post("/agenttool/v1/search", self._search)
+        app.router.add_post("/v2/chat/busy", self._busy)
         app.router.add_post("/v2/billing/meter/checkin-activity-status", self._checkin_status)
         app.router.add_post("/v2/billing/meter/daily-checkin", self._checkin_claim)
         app.router.add_post("/billing/meter/compensation-status", self._benefit_compensation)
@@ -180,6 +181,19 @@ class FakeFeatureServer:
                         {"title": "Result Two", "url": "https://example.test/2", "snippet": "second"},
                     ]
                 },
+            }
+        )
+
+    async def _busy(self, request):
+        body = await request.json()
+        self.calls.append(("busy", body))
+        return web.json_response(
+            {
+                "code": 0,
+                "data": [
+                    {"model": "glm-5.3", "busy_level": "idle"},
+                    {"model": "deepseek-v4.1-flash", "busy_level": "congested"},
+                ],
             }
         )
 
@@ -316,6 +330,19 @@ class FeatureTests(unittest.TestCase):
         self.assertIn("first", text)
         call = [c for c in self.fake.calls if c[0] == "search"][0][1]
         self.assertEqual(call, {"query": "hello world", "max_results": 2})
+
+    def test_model_busy_probe(self):
+        from workbuddy.auth import credential_for_region
+
+        credential, _ = credential_for_region("cn", self.data_dir, self.state.config)
+        client = self.state.client()
+        levels = asyncio.run(
+            client.fetch_model_busy(credential, ["glm-5.3", "deepseek-v4.1-flash"])
+        )
+        self.assertEqual(levels["glm-5.3"], "idle")
+        self.assertEqual(levels["deepseek-v4.1-flash"], "congested")
+        call = [c for c in self.fake.calls if c[0] == "busy"][0][1]
+        self.assertEqual(call["models"], ["glm-5.3", "deepseek-v4.1-flash"])
 
     def test_checkin_and_benefits(self):
         text = asyncio.run(run_checkin("cn"))
