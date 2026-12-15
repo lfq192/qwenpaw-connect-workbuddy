@@ -11,6 +11,7 @@ from .auth import CredentialUnavailable, load_credentials
 from .constants import CN_CHAT_BASE, GLOBAL_BASE
 from .models import WorkBuddyCredential
 from .provider import WorkBuddyCNProvider, WorkBuddyGlobalProvider
+from .panel import WorkBuddyPanelServer
 from .runtime import configure, get_state
 from .shim import WorkBuddyShim
 from .tools import (
@@ -279,8 +280,11 @@ async def _status_text() -> str:
         lines.append(f"[{region}] {len(all_credentials)} 个账号:")
         for credential in all_credentials:
             lines.append("  " + _fmt_cred(credential, region))
+    panel = getattr(state, "panel", None)
+    if panel is not None and getattr(panel, "port", None):
+        lines.append(f"设置面板: {panel.panel_url()}")
     lines.append(
-        "配置项: account_id / global_account_id / pool_enabled / cn_base / wire_profile"
+        "配置项: account_id / global_account_id / pool_enabled / auto_checkin / cn_base / wire_profile"
     )
     return "\n".join(lines)
 
@@ -333,12 +337,23 @@ async def _workbuddy_command(ctx: Any, args: str):
             text = await _export_text(export_path, export_region)
         elif command in ("import", "导入"):
             text = await _import_text(rest)
+        elif command in ("panel", "面板", "设置"):
+            state = get_state()
+            panel = getattr(state, "panel", None)
+            if panel is None or not getattr(panel, "port", None):
+                text = "WorkBuddy 设置面板未运行。"
+            else:
+                text = (
+                    "WorkBuddy 本地设置面板已启动，可在浏览器打开：\n"
+                    + panel.panel_url()
+                    + "\n（仅监听配置的 panel_host/panel_port，URL 含访问 token，请勿外传）"
+                )
         else:
             text = (
                 "用法: /workbuddy [status|accounts|credits [cn|global]|"
                 "models [cn|global]|checkin [cn|global]|benefits [cn|global]|"
                 "claim <compensation|gift> [cn|global]|search <query>|busy [cn|global]|"
-                "login [cn|global]|login-status <login_id>|export <path> [cn|global]|import <path>]"
+                "login [cn|global]|login-status <login_id>|export <path> [cn|global]|import <path>|panel]"
             )
     except Exception as exc:
         text = f"WorkBuddy 命令失败: {exc}"
@@ -372,6 +387,15 @@ class WorkBuddyPlugin:
             state.shim = shim
 
         api.effect("workbuddy-shim", _setup_shim, shim.stop)
+
+        panel = WorkBuddyPanelServer(plugin_id)
+
+        def _setup_panel() -> None:
+            panel.start()
+            state.panel = panel
+            logger.info("workbuddy: settings panel at %s", panel.panel_url())
+
+        api.effect("workbuddy-panel", _setup_panel, panel.stop)
 
         api.register_provider(
             provider_id="workbuddy",

@@ -1,7 +1,7 @@
 {
   "id": "qwenpaw-connect-workbuddy",
   "name": "QwenPaw Connect WorkBuddy",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "general",
   "description": "把本机登录的 WorkBuddy 模型（国内版与国际版）接入 QwenPaw，支持模型目录/积分倍率、凭据自动读取与刷新、只读积分查询与 /workbuddy 命令。移植自 dingminhua/dsh-connect-workbuddy。",
   "description_i18n": {

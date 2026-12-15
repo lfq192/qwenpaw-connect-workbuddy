@@ -5,4 +5,4 @@ A Python port of the transport/catalog/credential core of
 https://github.com/dingminhua/dsh-connect-workbuddy (MIT).
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
