@@ -1,0 +1,565 @@
+# -*- coding: utf-8 -*-
+"""Async WorkBuddy upstream client: catalog, chat stream, credits, refresh."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import httpx
+
+from .catalog import merge_model_rosters, select_cli_models
+from .constants import (
+    APP_CHANNEL_UA,
+    BILLING_ENTERPRISE_PATH,
+    BILLING_RESOURCE_PATH,
+    CATALOG_CLI_UA,
+    CHAT_PATH,
+    CONFIG_PATH,
+    LEGACY_MODELS_PATH,
+    PRODUCT_UA,
+)
+from .models import (
+    UpstreamError,
+    WorkBuddyCatalogRead,
+    WorkBuddyCreditPackage,
+    WorkBuddyCredential,
+    WorkBuddyCredits,
+    region_of,
+)
+from .wire import (
+    billing_base,
+    billing_headers,
+    catalog_headers,
+    chat_base,
+    chat_headers,
+    resolve_cn_gateway,
+)
+
+DEFAULT_TIMEOUT = httpx.Timeout(20.0, connect=15.0)
+CHAT_TIMEOUT = httpx.Timeout(None, connect=20.0, read=600.0, write=120.0, pool=20.0)
+ERROR_BODY_LIMIT = 8192
+
+HARD_CREDIT_MARKERS = (
+    "insufficient credit",
+    "no credit",
+    "credit exhausted",
+    "credits exhausted",
+    "out of credit",
+    "quota exceeded",
+    "quota exhaust",
+    "payment required",
+    "credit not enough",
+    "not enough credit",
+    "credits not enough",
+    "积分不足",
+    "额度不足",
+    "余额不足",
+    "积分用完",
+    "额度用尽",
+    "没有积分",
+)
+SESSION_DEAD_MARKERS = ("Offline user session not found", "12153")
+
+
+def _parse_json(text: str) -> Optional[Any]:
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _business_code(parsed: Any, text: str) -> Optional[int]:
+    def as_code(value: Any) -> Optional[int]:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.strip().isdigit() and 4 <= len(value.strip()) <= 6:
+            return int(value.strip())
+        return None
+
+    if isinstance(parsed, dict):
+        direct = as_code(parsed.get("code"))
+        if direct is not None:
+            return direct
+        error = parsed.get("error")
+        if isinstance(error, dict):
+            data = error.get("data")
+            if isinstance(data, dict):
+                nested = as_code(data.get("code"))
+                if nested is not None:
+                    return nested
+            nested = as_code(error.get("code"))
+            if nested is not None:
+                return nested
+    import re
+
+    match = re.search(r'"code"\s*:\s*"?(\d{4,6})(?!\d)', text)
+    return int(match.group(1)) if match else None
+
+
+def _localized(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("zh", "zh-CN", "en", "en-US"):
+            item = value.get(key)
+            if isinstance(item, str) and item:
+                return item
+        for item in value.values():
+            if isinstance(item, str) and item:
+                return item
+    return ""
+
+
+def parse_error_detail(body: str) -> Dict[str, Any]:
+    parsed = _parse_json(body)
+    detail: Dict[str, Any] = {"code": _business_code(parsed, body)}
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("requestId"), str):
+            detail["request_id"] = parsed["requestId"]
+        msg = parsed.get("msg")
+        if isinstance(msg, str) and msg:
+            detail["msg"] = msg
+        display_msg = _localized(parsed.get("displayMsg"))
+        if display_msg:
+            detail["display_msg"] = display_msg
+        tips = _localized(parsed.get("displayTips"))
+        if tips:
+            detail["tips"] = tips
+        error = parsed.get("error")
+        if isinstance(error, dict):
+            nested_msg = error.get("message")
+            if isinstance(nested_msg, str) and nested_msg and "msg" not in detail:
+                detail["msg"] = nested_msg
+            data = error.get("data")
+            if isinstance(data, dict):
+                nested_msg = data.get("msg")
+                if isinstance(nested_msg, str) and nested_msg and "msg" not in detail:
+                    detail["msg"] = nested_msg
+    return detail
+
+
+def classify_upstream_error(status: int, body: str) -> str:
+    parsed = _parse_json(body)
+    code = _business_code(parsed, body)
+    lower = body.lower()
+    if status == 402:
+        return "hard_credit"
+    if any(marker in lower for marker in HARD_CREDIT_MARKERS) or code == 14018:
+        return "hard_credit"
+    if any(marker in body for marker in SESSION_DEAD_MARKERS) or code == 12153:
+        return "session_dead"
+    if code == 11128:
+        return "channel_reject"
+    if code == 11115 or "prompt is too long" in lower or "context length" in lower and "exceed" in lower:
+        return "context_too_long"
+    if code == 11129 or code == 11133:
+        return "client"
+    if code == 11140:
+        if "限制使用" in body or "异常行为" in body or "restricted" in lower:
+            return "account_restricted"
+        return "policy_reject"
+    if code == 14003 or ("负载较高" in body) or ("too busy" in lower):
+        return "model_busy"
+    if code == 11102 or "model not found" in lower or "模型不存在" in body:
+        return "model_not_found"
+    if code in (6020, 6021, 6022):
+        return "model_queue"
+    if status == 429:
+        return "soft_rate"
+    if status == 404:
+        return "not_found"
+    if status in (401, 403):
+        if "html" in lower or "<html" in lower:
+            return "gateway_auth"
+        return "session_dead"
+    if status >= 500:
+        return "server"
+    if status >= 400:
+        return "client"
+    return "server"
+
+
+def _error_message(status: int, kind: str, body: str) -> str:
+    detail = parse_error_detail(body)
+    lead = (
+        detail.get("display_msg")
+        or detail.get("tips")
+        or detail.get("msg")
+        or body.strip()[:300]
+        or f"HTTP {status}"
+    )
+    meta: List[str] = []
+    if detail.get("code") is not None:
+        meta.append(f"code {detail['code']}")
+    if detail.get("request_id"):
+        meta.append(f"requestId {detail['request_id']}")
+    prefix = {
+        "hard_credit": "WorkBuddy 积分不足",
+        "session_dead": "WorkBuddy 登录已失效",
+        "account_restricted": "WorkBuddy 账号被上游限制",
+        "policy_reject": "WorkBuddy 服务端策略拒绝",
+        "context_too_long": "WorkBuddy 上下文过长",
+        "model_busy": "WorkBuddy 模型繁忙",
+        "model_queue": "WorkBuddy 模型排队",
+        "model_not_found": "WorkBuddy 模型不存在",
+        "channel_reject": "WorkBuddy 网关渠道校验拒绝",
+        "gateway_auth": "WorkBuddy 网关边缘鉴权失败",
+        "soft_rate": "WorkBuddy 请求频率受限",
+    }.get(kind, "WorkBuddy 上游失败")
+    stamp = f"（{'，'.join(meta)}）" if meta else ""
+    return f"{prefix}{stamp}: {lead}"
+
+
+def upstream_error_from_response(status: int, body: str) -> UpstreamError:
+    body = (body or "")[:ERROR_BODY_LIMIT]
+    kind = classify_upstream_error(status, body)
+    detail = parse_error_detail(body)
+    return UpstreamError(
+        status=status,
+        kind=kind,
+        message=_error_message(status, kind, body),
+        raw_body=body,
+        code=detail.get("code"),
+        request_id=detail.get("request_id"),
+    )
+
+
+class ChatStream:
+    """Owns one streaming httpx response."""
+
+    def __init__(self, client: httpx.AsyncClient, response: httpx.Response):
+        self._client = client
+        self._response = response
+
+    async def aiter_raw(self):
+        async for chunk in self._response.aiter_raw():
+            if chunk:
+                yield chunk
+
+    async def aclose(self) -> None:
+        try:
+            await self._response.aclose()
+        finally:
+            await self._client.aclose()
+
+
+@dataclass
+class _CreditsResponse:
+    total: float
+    packages: List[WorkBuddyCreditPackage]
+    expiring_soon: float = 0.0
+    nearest_expiry_ms: Optional[int] = None
+
+
+class WorkBuddyClient:
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.config = config or {}
+        raw_cn = (
+            os.environ.get("WORKBUDDY_CN_BASE")
+            or self.config.get("cn_base")
+            or ""
+        )
+        self.cn_base = resolve_cn_gateway(raw_cn) if raw_cn else "https://copilot.tencent.com"
+        profile = self.config.get("wire_profile")
+        self.profile = "conservative" if profile == "conservative" else "balanced"
+        private = self.config.get("private_data")
+        if isinstance(private, bool):
+            self.private_data = "false" if private else "true"
+        else:
+            env_pd = (os.environ.get("DSH_WORKBUDDY_PRIVATE_DATA") or "").strip().lower()
+            if env_pd in ("on", "1", "true"):
+                self.private_data = "true"
+            elif env_pd in ("off", "0", "false"):
+                self.private_data = "false"
+            else:
+                self.private_data = "true"
+
+    # ------------------------------------------------------------------
+    # Catalog
+    # ------------------------------------------------------------------
+    async def _read_catalog(
+        self,
+        credential: WorkBuddyCredential,
+        path: str,
+        user_agent: str,
+        *,
+        timeout: float,
+        keep_ids: Sequence[str] = (),
+    ) -> List[Any]:
+        global_region = region_of(credential.domain) == "global"
+        base = chat_base(credential, self.cn_base)
+        url = f"{base}{path}"
+        headers = catalog_headers(credential, user_agent, global_region)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url, headers=headers)
+        text = response.text[:ERROR_BODY_LIMIT]
+        if response.status_code >= 400:
+            raise upstream_error_from_response(response.status_code, text)
+        parsed = _parse_json(text)
+        if not isinstance(parsed, dict):
+            raise UpstreamError(response.status_code, "server", "WorkBuddy 目录返回了无法解析的响应")
+        code = parsed.get("code")
+        if code not in (0, None):
+            raise upstream_error_from_response(200, text)
+        data = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+        models = select_cli_models(data.get("models"), data.get("agents"), list(keep_ids))
+        return models
+
+    async def fetch_catalog(
+        self,
+        credential: WorkBuddyCredential,
+        timeout: float = 20.0,
+        keep_ids: Sequence[str] = (),
+    ) -> WorkBuddyCatalogRead:
+        if region_of(credential.domain) == "global":
+            try:
+                cli_models = await self._read_catalog(
+                    credential, CONFIG_PATH, CATALOG_CLI_UA, timeout=timeout, keep_ids=keep_ids
+                )
+            except Exception as cli_error:
+                try:
+                    app_models = await self._read_catalog(
+                        credential, CONFIG_PATH, APP_CHANNEL_UA, timeout=timeout, keep_ids=keep_ids
+                    )
+                except Exception:
+                    raise cli_error
+                return WorkBuddyCatalogRead(app_models, degraded="global cli catalog failed; using app document")
+            try:
+                app_models = await self._read_catalog(
+                    credential, CONFIG_PATH, APP_CHANNEL_UA, timeout=timeout, keep_ids=keep_ids
+                )
+            except Exception:
+                return WorkBuddyCatalogRead(cli_models, degraded="global app catalog failed; using cli document")
+            return WorkBuddyCatalogRead(merge_model_rosters(cli_models, app_models))
+        try:
+            models = await self._read_catalog(
+                credential, CONFIG_PATH, PRODUCT_UA, timeout=timeout, keep_ids=keep_ids
+            )
+            return WorkBuddyCatalogRead(models)
+        except Exception as primary_error:
+            try:
+                models = await self._read_catalog(
+                    credential, LEGACY_MODELS_PATH, PRODUCT_UA, timeout=timeout, keep_ids=keep_ids
+                )
+            except Exception:
+                raise primary_error
+            return WorkBuddyCatalogRead(models, degraded="CN /v3/config failed; using legacy catalog")
+
+    # ------------------------------------------------------------------
+    # Chat
+    # ------------------------------------------------------------------
+    def build_chat_request(
+        self,
+        credential: WorkBuddyCredential,
+        body: Dict[str, Any],
+        *,
+        device_salt: str = "",
+        stable_id: Optional[str] = None,
+    ) -> Tuple[str, Dict[str, str]]:
+        url = f"{chat_base(credential, self.cn_base)}{CHAT_PATH}"
+        headers = chat_headers(
+            credential,
+            device_salt=device_salt,
+            stable_id=stable_id,
+            profile=self.profile,
+            private_data=self.private_data,
+        )
+        headers["Authorization"] = f"Bearer {credential.access_token}"
+        return url, headers
+
+    async def chat_stream(
+        self,
+        credential: WorkBuddyCredential,
+        body: Dict[str, Any],
+        *,
+        device_salt: str = "",
+        stable_id: Optional[str] = None,
+        timeout: float = 600.0,
+    ) -> ChatStream:
+        url, headers = self.build_chat_request(
+            credential, body, device_salt=device_salt, stable_id=stable_id
+        )
+        client = httpx.AsyncClient(timeout=CHAT_TIMEOUT)
+        request = client.build_request(
+            "POST",
+            url,
+            headers=headers,
+            content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        )
+        try:
+            response = await client.send(request, stream=True)
+        except Exception:
+            await client.aclose()
+            raise
+        if response.status_code >= 400:
+            body_bytes = await response.aread()
+            await response.aclose()
+            await client.aclose()
+            raise upstream_error_from_response(
+                response.status_code, body_bytes.decode("utf-8", errors="replace")
+            )
+        return ChatStream(client, response)
+
+    # ------------------------------------------------------------------
+    # Credits
+    # ------------------------------------------------------------------
+    async def fetch_credits(
+        self,
+        credential: WorkBuddyCredential,
+        *,
+        device_salt: str = "",
+        timeout: float = 20.0,
+    ) -> WorkBuddyCredits:
+        base = billing_base(credential, self.cn_base)
+        headers = billing_headers(
+            credential, device_salt=device_salt, profile=self.profile
+        )
+        if credential.enterprise_id:
+            credits = await self._fetch_enterprise_credits(credential, base, headers, timeout)
+            if credits is not None:
+                return credits
+            raise UpstreamError(200, "server", "WorkBuddy 企业积分响应中没有可读余额")
+        return await self._fetch_personal_credits(credential, base, headers, timeout)
+
+    async def _fetch_enterprise_credits(
+        self,
+        credential: WorkBuddyCredential,
+        base: str,
+        headers: Dict[str, str],
+        timeout: float,
+    ) -> Optional[WorkBuddyCredits]:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(f"{base}{BILLING_ENTERPRISE_PATH}", headers=headers, json={})
+        text = response.text[:ERROR_BODY_LIMIT]
+        if response.status_code >= 400:
+            raise upstream_error_from_response(response.status_code, text)
+        parsed = _parse_json(text)
+        if not isinstance(parsed, dict) or parsed.get("code") not in (0, None):
+            raise upstream_error_from_response(200, text)
+        wrapper = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+        inner = wrapper.get("Data") if isinstance(wrapper.get("Data"), dict) else wrapper
+        limit = inner.get("limitNum")
+        used = inner.get("credit")
+        if not isinstance(limit, (int, float)) or not isinstance(used, (int, float)):
+            return None
+        remain = max(0.0, float(limit) - float(used))
+        return WorkBuddyCredits(
+            total=remain,
+            packages=[
+                WorkBuddyCreditPackage(
+                    package_name="企业积分",
+                    remain=remain,
+                    size=float(limit),
+                    monthly=True,
+                )
+            ],
+            enterprise=True,
+        )
+
+    async def _fetch_personal_credits(
+        self,
+        credential: WorkBuddyCredential,
+        base: str,
+        headers: Dict[str, str],
+        timeout: float,
+    ) -> WorkBuddyCredits:
+        now = datetime.now()
+        payload = {
+            "PageNumber": 1,
+            "PageSize": 100,
+            "ProductCode": "p_tcaca",
+            "Status": [0, 3],
+            "PackageEndTimeRangeBegin": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "PackageEndTimeRangeEnd": (now + timedelta(days=365 * 101)).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                f"{base}{BILLING_RESOURCE_PATH}", headers=headers, json=payload
+            )
+        text = response.text[:ERROR_BODY_LIMIT]
+        if response.status_code >= 400:
+            raise upstream_error_from_response(response.status_code, text)
+        parsed = _parse_json(text)
+        if not isinstance(parsed, dict) or parsed.get("code") not in (0, None):
+            raise upstream_error_from_response(200, text)
+        wrapper = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+        response_obj = wrapper.get("Response") if isinstance(wrapper.get("Response"), dict) else {}
+        inner = response_obj.get("Data") if isinstance(response_obj.get("Data"), dict) else {}
+        rows = inner.get("Accounts") if isinstance(inner.get("Accounts"), list) else []
+
+        def precise(account: Dict[str, Any], key: str) -> float:
+            raw = account.get(f"{key}Precise")
+            if isinstance(raw, str) and raw:
+                try:
+                    return float(raw)
+                except ValueError:
+                    pass
+            value = account.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+            return 0.0
+
+        def parse_date(value: Any) -> Optional[int]:
+            if isinstance(value, (int, float)) and value > 1_000_000_000_000:
+                return int(value)
+            if isinstance(value, str) and value:
+                for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+                    try:
+                        return int(datetime.strptime(value, fmt).timestamp() * 1000)
+                    except ValueError:
+                        continue
+            return None
+
+        now_ms = int(time.time() * 1000)
+        total = 0.0
+        packages: List[WorkBuddyCreditPackage] = []
+        nearest_expiry: Optional[int] = None
+        expiring_soon = 0.0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            monthly = row.get("CapacityType") == 4
+            has_cycle = "CycleCapacityRemain" in row or "CycleCapacityRemainPrecise" in row
+            remain = precise(row, "CycleCapacityRemain") if has_cycle else precise(row, "CapacityRemain")
+            remain = max(0.0, remain)
+            size = precise(row, "CycleCapacitySize") or precise(row, "CapacitySize")
+            cycle_end = parse_date(row.get("CycleEndTime"))
+            expires = None if monthly else (parse_date(row.get("ExpiredTime")) or cycle_end)
+            refresh_at = cycle_end + 1000 if monthly and cycle_end else None
+            if remain <= 0:
+                continue
+            if not monthly and expires is not None and expires <= now_ms:
+                continue
+            total += remain
+            if not monthly and expires is not None:
+                if nearest_expiry is None or expires < nearest_expiry:
+                    nearest_expiry = expires
+                if expires <= now_ms + 3 * 24 * 3600 * 1000:
+                    expiring_soon += remain
+            packages.append(
+                WorkBuddyCreditPackage(
+                    package_name=str(row.get("PackageName") or row.get("PackageCode") or "积分包"),
+                    remain=remain,
+                    size=size,
+                    monthly=monthly,
+                    refresh_at_ms=refresh_at,
+                    expires_at_ms=expires,
+                )
+            )
+        return WorkBuddyCredits(
+            total=total,
+            packages=packages,
+            expiring_soon=expiring_soon,
+            nearest_expiry_ms=nearest_expiry,
+        )
+
+
+def resolve_catalog_config(config: Optional[Dict[str, Any]]) -> WorkBuddyClient:
+    return WorkBuddyClient(config)
