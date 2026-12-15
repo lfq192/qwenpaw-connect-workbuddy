@@ -131,7 +131,7 @@ code{background:#0d131a;padding:1px 5px;border-radius:4px}
         <span id="models-msg" class="muted"></span>
       </div>
       <div style="overflow:auto;margin-top:12px"><table id="models-table"><thead><tr>
-        <th>模型</th><th>ID</th><th>倍率</th><th>图片</th><th>工具</th><th>推理档位</th>
+        <th>模型</th><th>ID</th><th>倍率</th><th>图片</th><th>工具</th><th>推理档位</th><th>操作</th>
       </tr></thead><tbody></tbody></table></div>
     </div>
   </section>
@@ -257,7 +257,18 @@ async function loadModels(force){
       tr.appendChild(cell(m.supports_image ? "是" : "否"));
       tr.appendChild(cell(m.supports_tool_call === false ? "否" : "是"));
       tr.appendChild(cell(m.reasoning && m.reasoning.supported_efforts ? m.reasoning.supported_efforts.join("/") : "—"));
-      tbody.appendChild(tr);
+      const td = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.className = "ghost"; btn.textContent = "测试";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true; el("models-msg").textContent = "正在探测 " + m.id + "（约 25k 输入，会扣少量积分）…";
+        try {
+          const result = await api("/api/probe", {method:"POST", body: JSON.stringify({region, model: m.id})});
+          el("models-msg").textContent = m.id + "：" + result.outcome + (result.message ? " - " + result.message : "") + (result.reset_at_ms ? "（恢复时间 " + fmtTime(result.reset_at_ms) + "）" : "");
+        } catch(e) { el("models-msg").textContent = "探测失败：" + e.message; }
+        btn.disabled = false;
+      });
+      td.appendChild(btn); tr.appendChild(td); tbody.appendChild(tr);
     });
     el("models-msg").textContent = "共 " + (data.models||[]).length + " 个模型";
   } catch(e) { el("models-msg").textContent = "加载失败：" + e.message; }
@@ -419,6 +430,7 @@ class WorkBuddyPanelServer:
         app.router.add_post("/api/settings", self._set_settings)
         app.router.add_post("/api/checkin", self._checkin)
         app.router.add_post("/api/accounts/add", self._add_account)
+        app.router.add_post("/api/probe", self._probe)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         site = None
@@ -685,6 +697,34 @@ class WorkBuddyPanelServer:
             return web.json_response({"error": "invalid body"}, status=400)
         saved = await self._apply_settings(body)
         return web.json_response({"ok": True, "settings": saved})
+
+    async def _probe(self, request: web.Request) -> web.Response:
+        from .probe import DEFAULT_PROBE_INPUT_TOKENS, probe_model, resolve_probe_input_tokens
+
+        body = await request.json()
+        region = str(body.get("region") or "cn")
+        model_id = str(body.get("model") or "").strip()
+        if region not in ("cn", "global") or not model_id:
+            return web.json_response({"error": "invalid region or model"}, status=400)
+        state = get_state()
+        selected, _all = credential_for_region(region, state.data_dir, state.config)
+        if selected is None:
+            return web.json_response({"error": "未找到该区域登录凭据"}, status=400)
+        client = state.client()
+        credential = await ensure_fresh_credential(
+            selected, state.data_dir, cn_base=client.cn_base
+        )
+        input_tokens = resolve_probe_input_tokens(
+            body.get("input_tokens", state.config.get("probe_input_tokens", DEFAULT_PROBE_INPUT_TOKENS))
+        )
+        result = await probe_model(
+            credential,
+            model_id,
+            device_salt=state.salt(),
+            input_tokens=input_tokens,
+        )
+        result["region"] = region
+        return web.json_response(result)
 
     async def _checkin(self, request: web.Request) -> web.Response:
         body = await request.json()

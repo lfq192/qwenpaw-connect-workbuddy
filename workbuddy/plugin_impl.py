@@ -214,6 +214,118 @@ async def _import_text(path_arg: str) -> str:
     return "\n".join(lines)
 
 
+async def _doctor_text() -> str:
+    from . import __version__
+    from .auth import ensure_fresh_credential, load_credentials
+    from .cli_bridge import _bridge_config, resolve_cli_entry
+
+    state = get_state()
+    client = state.client()
+    lines = ["WorkBuddy Doctor", f"版本: {__version__}", f"数据目录: {state.data_dir}"]
+    panel = getattr(state, "panel", None)
+    if panel is not None and getattr(panel, "port", None):
+        lines.append(f"设置面板: http://{panel.host}:{panel.port}/ (token 已生成)")
+    else:
+        lines.append("设置面板: 未运行")
+    lines.append(f"Shim: {'running' if state.shim is not None and getattr(state.shim, 'port', None) else 'stopped'}")
+    bridge = _bridge_config()
+    if bridge.get("enabled"):
+        entry, err = resolve_cli_entry(str(bridge.get("binary") or ""))
+        lines.append(f"CLI bridge: enabled, entry={entry or ('不可用: ' + err)}")
+    else:
+        lines.append("CLI bridge: disabled")
+    for region in ("cn", "global"):
+        try:
+            credentials, encrypted = load_credentials(state.data_dir, state.config, region=region)
+        except Exception as exc:
+            lines.append(f"[{region}] 读取凭据失败: {exc}")
+            continue
+        if not credentials:
+            lines.append(f"[{region}] 未登录" + ("（检测到加密凭据但无法解密）" if encrypted else ""))
+            continue
+        selected = credentials[0]
+        lines.append(
+            f"[{region}] 账号数 {len(credentials)}，当前 {selected.label} ({selected.account_id})，"
+            f"来源 {selected.source}{' / live' if selected.is_live else ''}"
+        )
+        try:
+            fresh = await ensure_fresh_credential(
+                selected, state.data_dir, cn_base=client.cn_base
+            )
+            catalog = await client.fetch_catalog(fresh, timeout=8.0)
+            lines.append(
+                f"[{region}] 目录: {len(catalog.models)} 个模型"
+                + (f"（降级：{catalog.degraded}）" if catalog.degraded else "")
+            )
+        except Exception as exc:
+            lines.append(f"[{region}] 目录探测失败: {exc}")
+    return "\n".join(lines)
+
+
+async def _logout_text(args: str = "") -> str:
+    from .auth import delete_vault_credential
+
+    state = get_state()
+    parts = (args or "").split()
+    region = ""
+    account_id = ""
+    for item in parts:
+        lowered = item.lower()
+        if lowered in ("cn", "国内", "国内版"):
+            region = "cn"
+        elif lowered in ("global", "国际", "国际版"):
+            region = "global"
+        elif not account_id:
+            account_id = item.strip()
+    removed = delete_vault_credential(state.data_dir, region=region, account_id=account_id)
+    return (
+        f"已从插件 vault 删除 {removed} 个凭据文件（桌面端登录文件不受影响）。"
+        if removed
+        else "没有找到可删除的 vault 凭据。"
+    )
+
+
+async def _probe_text(args: str = "") -> str:
+    from .probe import (
+        DEFAULT_PROBE_INPUT_TOKENS,
+        format_probe_result,
+        probe_model,
+        resolve_probe_input_tokens,
+    )
+    from .tools import _resolve_region
+
+    parts = (args or "").split()
+    if not parts:
+        return "用法: /workbuddy probe <model_id> [cn|global] [input_tokens]"
+    model_id = parts[0]
+    region_arg = "auto"
+    tokens = state_probe_tokens = None
+    for item in parts[1:]:
+        lowered = item.lower()
+        if lowered in ("cn", "global", "国内", "国际", "国内版", "国际版") and region_arg == "auto":
+            region_arg = item
+        else:
+            try:
+                tokens = int(item)
+            except ValueError:
+                pass
+    state = get_state()
+    config_tokens = state.config.get("probe_input_tokens", DEFAULT_PROBE_INPUT_TOKENS)
+    input_tokens = resolve_probe_input_tokens(tokens if tokens is not None else config_tokens)
+    try:
+        region_name, credential = await _resolve_region(region_arg)
+        result = await probe_model(
+            credential,
+            model_id,
+            device_salt=state.salt(),
+            input_tokens=input_tokens,
+        )
+        result["region"] = region_name
+        return f"区域: {region_name}\n" + format_probe_result(result)
+    except Exception as exc:
+        return f"WorkBuddy 模型探测失败：{exc}"
+
+
 async def _busy_text(region_arg: str = "") -> str:
     state = get_state()
     client = state.client()
@@ -337,6 +449,12 @@ async def _workbuddy_command(ctx: Any, args: str):
             text = await _export_text(export_path, export_region)
         elif command in ("import", "导入"):
             text = await _import_text(rest)
+        elif command in ("probe", "test", "测试", "可用性"):
+            text = await _probe_text(rest)
+        elif command in ("doctor", "诊断"):
+            text = await _doctor_text()
+        elif command in ("logout", "登出"):
+            text = await _logout_text(rest)
         elif command in ("panel", "面板", "设置"):
             state = get_state()
             panel = getattr(state, "panel", None)
@@ -353,7 +471,8 @@ async def _workbuddy_command(ctx: Any, args: str):
                 "用法: /workbuddy [status|accounts|credits [cn|global]|"
                 "models [cn|global]|checkin [cn|global]|benefits [cn|global]|"
                 "claim <compensation|gift> [cn|global]|search <query>|busy [cn|global]|"
-                "login [cn|global]|login-status <login_id>|export <path> [cn|global]|import <path>|panel]"
+                "login [cn|global]|login-status <login_id>|export <path> [cn|global]|import <path>|panel|"
+                "probe <model> [cn|global] [tokens]|doctor|logout [cn|global] [account_id]]"
             )
     except Exception as exc:
         text = f"WorkBuddy 命令失败: {exc}"

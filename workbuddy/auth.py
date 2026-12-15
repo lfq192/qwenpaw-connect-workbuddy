@@ -502,3 +502,34 @@ def device_salt(data_dir: Path) -> str:
     except Exception:
         pass
     return salt
+
+
+def delete_vault_credential(
+    data_dir: Path,
+    region: str = "",
+    account_id: str = "",
+) -> int:
+    """Remove plugin-owned vault credential file(s). Desktop auth is untouched."""
+    import re
+
+    vault_root = Path(data_dir) / "vault"
+    if not vault_root.is_dir():
+        return 0
+    removed = 0
+    regions = [region] if region in ("cn", "global") else ["cn", "global"]
+    for item in regions:
+        directory = vault_root / item
+        if not directory.is_dir():
+            continue
+        if account_id:
+            if not re.fullmatch(r"[0-9a-f]{24}", account_id):
+                continue
+            path = directory / f"{account_id}.json"
+            if path.is_file():
+                path.unlink()
+                removed += 1
+        else:
+            for path in directory.glob("*.json"):
+                path.unlink()
+                removed += 1
+    return removed

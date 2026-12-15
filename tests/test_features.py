@@ -63,6 +63,7 @@ class FakeFeatureServer:
         app.router.add_get("/video.mp4", self._video_file)
         app.router.add_post("/agenttool/v1/search", self._search)
         app.router.add_post("/v2/chat/busy", self._busy)
+        app.router.add_post("/v2/chat/completions", self._chat_completions)
         app.router.add_post("/v2/billing/meter/checkin-activity-status", self._checkin_status)
         app.router.add_post("/v2/billing/meter/daily-checkin", self._checkin_claim)
         app.router.add_post("/billing/meter/compensation-status", self._benefit_compensation)
@@ -183,6 +184,25 @@ class FakeFeatureServer:
                 },
             }
         )
+
+    async def _chat_completions(self, request):
+        body = await request.json()
+        self.calls.append(("chat", body))
+        if body.get("model") == "busy-model":
+            return web.json_response(
+                {
+                    "code": 6004,
+                    "msg": "您的使用量已超出频率限制，将在 2026-12-31 02:30:30 UTC+8 重置，您也可以切换其他模型继续使用。",
+                },
+                status=429,
+            )
+        response = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(b'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n')
+        await response.write(b'data: {"choices":[],"usage":{"prompt_tokens":25023,"completion_tokens":1,"credit":0.72}}\n\n')
+        await response.write(b"data: [DONE]\n\n")
+        await response.write_eof()
+        return response
 
     async def _busy(self, request):
         body = await request.json()
@@ -330,6 +350,32 @@ class FeatureTests(unittest.TestCase):
         self.assertIn("first", text)
         call = [c for c in self.fake.calls if c[0] == "search"][0][1]
         self.assertEqual(call, {"query": "hello world", "max_results": 2})
+
+    def test_model_probe_success_and_rate_limit(self):
+        from workbuddy.auth import credential_for_region
+        from workbuddy.probe import parse_upstream_reset_at, probe_model
+
+        credential, _ = credential_for_region("cn", self.data_dir, self.state.config)
+        ok = asyncio.run(probe_model(credential, "glm-5.3", device_salt=self.state.salt()))
+        self.assertEqual(ok["outcome"], "ok")
+        self.assertEqual(ok["credit"], 0.72)
+        self.assertEqual(ok["input_tokens"], 25000)
+        chat_call = [c for c in self.fake.calls if c[0] == "chat"][-1][1]
+        self.assertEqual(chat_call["max_tokens"], 1)
+        self.assertEqual(chat_call["messages"][0]["role"], "system")
+        self.assertGreater(len(chat_call["messages"][1]["content"]), 100000)
+
+        limited = asyncio.run(probe_model(credential, "busy-model", device_salt=self.state.salt()))
+        self.assertEqual(limited["outcome"], "rate-limited")
+        self.assertIsNotNone(limited["reset_at_ms"])
+        self.assertEqual(
+            limited["reset_at_ms"],
+            int(__import__("datetime").datetime(2026, 12, 30, 18, 30, 30, tzinfo=__import__("datetime").timezone.utc).timestamp() * 1000),
+        )
+        self.assertEqual(
+            parse_upstream_reset_at("usage will reset at 2026-12-31 02:30:30 UTC+8"),
+            limited["reset_at_ms"],
+        )
 
     def test_model_busy_probe(self):
         from workbuddy.auth import credential_for_region

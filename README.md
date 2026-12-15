@@ -32,6 +32,8 @@
 | 凭据导入导出 | `/workbuddy export <绝对路径> [cn\|global]`（权限 600，含敏感凭据）与 `/workbuddy import <绝对路径>` |
 | CodeBuddy CLI 路线 | 配置 `cli_bridge.enabled: true` 后注册 `codebuddy_ask` 工具与 `/codebuddy` 指令：让本机 CodeBuddy CLI 在指定工作目录跑真实任务；默认只读 `dontAsk`，`--edit` 允许改文件 |
 | 本地设置面板 | 插件运行一个本地 HTTP 设置面板（默认 `127.0.0.1:17890`，带访问 token）。`/workbuddy panel` 获取 URL；页面可查看/切换账号、刷新模型目录、查询积分、批量签到、维护账号池/自动签到等设置，设置保存到插件数据目录 `settings.json` |
+| 模型可用性实测 | `/workbuddy probe <model> [cn|global] [tokens]` 与设置面板模型页「测试」按钮：发真实体积请求（默认 25k 输入 token，会扣少量积分），返回可用/限流/繁忙/凭据被拒等结果，并从 429 响应体解析上游恢复时间 |
+| 诊断与登出 | `/workbuddy doctor` 输出版本、面板、Shim、CLI bridge、各区域凭据与目录探测结果；`/workbuddy logout [cn|global] [account_id]` 删除插件 vault 凭据（不影响桌面端登录） |
 
 ## 安装
 
@@ -66,6 +68,7 @@ qwenpaw plugin list
 | `cli_bridge` | `{enabled: false}` | CodeBuddy CLI 路线配置：`enabled`、`binary`、`working_dir`、`allowed_dirs`、`permission_mode`、`max_turns`、`timeout_secs`、`model`、`effort`、`append_system_prompt`、`max_reply_chars`、`region_order`、`allow_unattended` |
 | `panel_host` | `127.0.0.1` | 本地设置面板监听地址；改为 `0.0.0.0` 可暴露到局域网（请自行评估风险，URL 含访问 token） |
 | `panel_port` | `17890` | 本地设置面板端口；被占用时自动回退到随机端口 |
+| `probe_input_tokens` | `25000` | 模型可用性实测的输入 token 档位（可选 10000/20000/30000/50000/100000） |
 
 ## 环境变量
 
@@ -92,6 +95,9 @@ qwenpaw plugin list
 /workbuddy import <绝对路径>
 /codebuddy [--edit] [指令]        # 需开启 cli_bridge.enabled
 /workbuddy panel                  # 输出本地设置面板 URL
+/workbuddy probe <model> [cn|global] [tokens]
+/workbuddy doctor
+/workbuddy logout [cn|global] [account_id]
 ```
 
 工具：`workbuddy_credits`、`workbuddy_web_search`（默认开启）；`workbuddy_draw_image`、
@@ -112,7 +118,7 @@ QwenPaw OpenAIProvider/Formatter
 
 - 生图/生视频工具默认关闭：请在 QwenPaw 的工具设置中为需要的 agent 开启 `workbuddy_draw_image`
   / `workbuddy_draw_video`，开启后会真实扣除 WorkBuddy 积分。
-- 尚未移植：模型可用性实测（真实体积探测）、DSH 的侧边栏/输入框胶囊界面。
+- 尚未移植：DSH 的侧边栏/输入框胶囊界面。
 - 本地设置面板为独立本地 Web 服务，不是 QwenPaw 内嵌页面；默认只监听 `127.0.0.1`，所有接口需 URL 中的 token（或 `X-WorkBuddy-Panel-Token` 头）。
 - 图片输入能力沿用目录的 `supportsImages`（`disabledMultimodal: true` 否决）；原插件的手工核验表
   没有移植，可在模型设置里自行调整。
