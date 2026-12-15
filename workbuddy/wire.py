@@ -676,3 +676,58 @@ def billing_headers(
         if session:
             headers["X-Session-ID"] = session
     return headers
+
+
+def image_headers(
+    credential: WorkBuddyCredential,
+    *,
+    device_salt: str = "",
+    profile: str = "balanced",
+    private_data: str = "true",
+) -> Dict[str, str]:
+    """Headers for image/video generation and task polling (image shape)."""
+    from .constants import PRODUCT_UA
+
+    balanced = profile != "conservative"
+    headers: Dict[str, str] = {
+        "Authorization": f"Bearer {credential.access_token}",
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "User-Agent": PRODUCT_UA,
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    if credential.uid:
+        headers["X-User-Id"] = credential.uid
+    else:
+        headers["X-No-User-Id"] = "1"
+    if credential.enterprise_id:
+        headers["X-Enterprise-Id"] = credential.enterprise_id
+    else:
+        headers["X-No-Enterprise-Id"] = "1"
+    if credential.domain:
+        headers["X-Domain"] = credential.domain
+    else:
+        headers["X-No-Department-Info"] = "1"
+    if balanced:
+        headers.update(
+            {
+                "X-Agent-Purpose": "conversation",
+                "X-IDE-Name": "WorkBuddy",
+                "X-IDE-Type": "WorkBuddy",
+                "X-IDE-Version": APP_VERSION,
+                "X-Product": "WorkBuddy",
+            }
+        )
+        machine = derive_device_id(credential.uid, "machine", device_salt)
+        session = derive_device_id(credential.uid, "session", device_salt)
+        if machine:
+            headers["X-Machine-ID"] = machine
+        if session:
+            headers["X-Session-ID"] = session
+    else:
+        headers["X-Product"] = "SaaS"
+    headers["X-Conversation-ID"] = str(uuid.uuid4())
+    headers["X-Conversation-Request-ID"] = str(uuid.uuid4())
+    headers["X-Conversation-Message-ID"] = str(uuid.uuid4())
+    headers["X-Private-Data"] = private_data
+    return headers

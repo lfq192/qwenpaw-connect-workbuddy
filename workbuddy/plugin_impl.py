@@ -13,6 +13,14 @@ from .models import WorkBuddyCredential
 from .provider import WorkBuddyCNProvider, WorkBuddyGlobalProvider
 from .runtime import configure, get_state
 from .shim import WorkBuddyShim
+from .tools import (
+    run_benefits,
+    run_checkin,
+    run_claim_benefit,
+    workbuddy_draw_image,
+    workbuddy_draw_video,
+    workbuddy_web_search,
+)
 
 logger = logging.getLogger("qwenpaw.plugins.qwenpaw-connect-workbuddy")
 
@@ -44,7 +52,7 @@ async def _credits_text(region_arg: str) -> str:
     lines: List[str] = []
     for region in regions:
         try:
-            selected, all_credentials = load_credentials(
+            all_credentials, _encrypted = load_credentials(
                 state.data_dir, state.config, region=region
             )
         except Exception as exc:  # pragma: no cover - defensive
@@ -86,18 +94,18 @@ async def _models_text(region_arg: str) -> str:
     lines: List[str] = []
     for region in regions:
         try:
-            selected, _ = load_credentials(state.data_dir, state.config, region=region)
+            selected_list, _encrypted = load_credentials(state.data_dir, state.config, region=region)
         except Exception as exc:
             lines.append(f"[{region}] 读取凭据失败: {exc}")
             continue
-        if not selected:
+        if not selected_list:
             lines.append(f"[{region}] 未找到登录凭据")
             continue
         try:
             from .auth import ensure_fresh_credential
 
             credential = await ensure_fresh_credential(
-                selected, state.data_dir, cn_base=client.cn_base
+                selected_list[0], state.data_dir, cn_base=client.cn_base
             )
             catalog = await client.fetch_catalog(credential, timeout=20.0)
             state.catalogs[region] = catalog.models
@@ -116,7 +124,7 @@ async def _status_text() -> str:
     lines = ["WorkBuddy 插件状态", f"数据目录: {state.data_dir}"]
     for region in ("cn", "global"):
         try:
-            _selected, all_credentials = load_credentials(
+            all_credentials, _encrypted = load_credentials(
                 state.data_dir, state.config, region=region
             )
         except Exception as exc:
@@ -154,9 +162,22 @@ async def _workbuddy_command(ctx: Any, args: str):
             text = await _credits_text(rest)
         elif command in ("models", "模型", "目录"):
             text = await _models_text(rest)
+        elif command in ("checkin", "签到"):
+            text = await run_checkin(rest)
+        elif command in ("benefits", "福利", "活动"):
+            text = await run_benefits(rest)
+        elif command in ("claim", "领取"):
+            claim_parts = rest.split()
+            kind = claim_parts[0] if claim_parts else ""
+            region_arg = " ".join(claim_parts[1:])
+            text = await run_claim_benefit(kind, region_arg)
+        elif command in ("search", "搜索"):
+            text = await workbuddy_web_search(rest)
         else:
             text = (
-                "用法: /workbuddy [status|accounts|credits [cn|global]|models [cn|global]]"
+                "用法: /workbuddy [status|accounts|credits [cn|global]|"
+                "models [cn|global]|checkin [cn|global]|benefits [cn|global]|"
+                "claim <compensation|gift> [cn|global]|search <query>]"
             )
     except Exception as exc:
         text = f"WorkBuddy 命令失败: {exc}"
@@ -223,6 +244,30 @@ class WorkBuddyPlugin:
             enabled=True,
             tool_type="network",
         )
+        api.register_tool(
+            tool_name="workbuddy_web_search",
+            tool_func=workbuddy_web_search,
+            description="使用 WorkBuddy 登录态进行联网搜索（结构化摘要，只读）",
+            icon="🔎",
+            enabled=True,
+            tool_type="network",
+        )
+        api.register_tool(
+            tool_name="workbuddy_draw_image",
+            tool_func=workbuddy_draw_image,
+            description="使用 WorkBuddy 生成或修改图片（会真实扣除积分，默认关闭，请在工具配置中开启）",
+            icon="🎨",
+            enabled=False,
+            tool_type="network",
+        )
+        api.register_tool(
+            tool_name="workbuddy_draw_video",
+            tool_func=workbuddy_draw_video,
+            description="使用 WorkBuddy 生成视频（会真实扣除积分，默认关闭，请在工具配置中开启）",
+            icon="🎬",
+            enabled=False,
+            tool_type="network",
+        )
 
         async def _warm_models() -> None:
             try:
@@ -254,6 +299,12 @@ class WorkBuddyPlugin:
                         )
             except Exception as exc:
                 logger.warning("workbuddy: startup model sync skipped: %s", exc)
+            try:
+                if state.config.get("auto_checkin"):
+                    result = await run_checkin("")
+                    logger.info("workbuddy auto check-in: %s", result)
+            except Exception as exc:
+                logger.warning("workbuddy auto check-in failed: %s", exc)
 
         async def _startup_sync() -> None:
             api.spawn_task(_warm_models(), desc="workbuddy-model-sync")

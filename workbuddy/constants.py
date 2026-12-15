@@ -127,3 +127,26 @@ UNAPPROVED_CHANNEL_OPENINGS = (
     "you are an ai agent powered by deepseek harness",
     "you are claude code, anthropic's official cli for claude",
 )
+
+# Media generation endpoints and tags.
+IMAGE_GENERATIONS_PATH = "/v2/images/generations"
+IMAGE_EDITS_PATH = "/v2/images/edits"
+VIDEO_GENERATIONS_PATH = "/v2/videos/generations"
+VIDEO_TASKS_PATH = "/v2/videos/tasks"
+SEARCH_PATH = "/agenttool/v1/search"
+IMAGE_TAG_TEXT_TO_IMAGE = "text-to-image"
+IMAGE_TAG_IMAGE_TO_IMAGE = "image-to-image"
+VIDEO_TAG_TEXT_TO_VIDEO = "text-to-video"
+VIDEO_TAG_IMAGE_TO_VIDEO = "image-to-video"
+MEDIA_TAGS = (
+    IMAGE_TAG_TEXT_TO_IMAGE,
+    IMAGE_TAG_IMAGE_TO_IMAGE,
+    VIDEO_TAG_TEXT_TO_VIDEO,
+    VIDEO_TAG_IMAGE_TO_VIDEO,
+)
+DEFAULT_IMAGE_SIZE = "1024x1024"
+DEFAULT_VIDEO_SECONDS = 5
+DEFAULT_VIDEO_ASPECT_RATIO = "16:9"
+DEFAULT_VIDEO_ENABLE_AUDIO = True
+VIDEO_ASPECT_RATIOS = ("16:9", "9:16", "1:1")
+IMAGE_MODEL_NO_WATERMARK = "hunyuan-image-v3.0"

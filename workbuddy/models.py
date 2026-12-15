@@ -245,3 +245,50 @@ def credential_from_mapping(data: Dict[str, Any], source: str = "config") -> Opt
         refreshed_from=data.get("refreshedFrom") or data.get("refreshed_from"),
         refreshed_at_ms=_to_int(data.get("refreshedAtMs") or data.get("refreshed_at_ms"), 0) or None,
     )
+
+
+@dataclass
+class WorkBuddyMediaModel:
+    """One media model entry from /v3/config (image or video)."""
+
+    id: str
+    name: str
+    tags: List[str] = field(default_factory=list)
+    video_generation: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class WorkBuddyImageOutcome:
+    url: Optional[str] = None
+    b64: Optional[str] = None
+    credit: Optional[float] = None
+    created: Optional[int] = None
+
+
+@dataclass
+class WorkBuddyCheckinStatus:
+    active: bool = False
+    today_checked_in: bool = False
+    streak_days: int = 0
+    daily_credit: float = 0
+    today_credit: float = 0
+    is_streak_day: bool = False
+    next_streak_day: int = 0
+    streak_bonus_days: int = 0
+    streak_bonus_credit: float = 0
+    claim_button_text: str = ""
+
+
+@dataclass
+class WorkBuddyBenefit:
+    kind: str
+    active: bool = False
+    claimed: bool = False
+    credit_num: float = 0
+    ends_at: Optional[str] = None
+    starts_at: Optional[str] = None
+    claimed_at: Optional[str] = None
+
+    @property
+    def claimable(self) -> bool:
+        return self.active and not self.claimed

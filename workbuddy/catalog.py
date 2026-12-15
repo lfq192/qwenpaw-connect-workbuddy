@@ -241,3 +241,70 @@ def _seed(region: str) -> List[Any]:
 def seed_models(region: str) -> List[Any]:
     """Small static roster so a fresh install shows models before sync."""
     return _seed(region)
+
+
+def parse_media_models(raw_models: Any) -> List[Any]:
+    """Parse the media entries (image/video) from a /v3/config models array."""
+    from .models import WorkBuddyMediaModel
+
+    result: List[WorkBuddyMediaModel] = []
+    if not isinstance(raw_models, list):
+        return result
+    for raw in raw_models:
+        if not isinstance(raw, dict):
+            continue
+        model_id = raw.get("id") if isinstance(raw.get("id"), str) else ""
+        if not model_id or raw.get("disabled") is True:
+            continue
+        tags = raw.get("tags")
+        tag_list = [str(tag) for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+        if not tag_list:
+            continue
+        name = raw.get("name") if isinstance(raw.get("name"), str) and raw.get("name") else model_id
+        video_config = raw.get("videoGeneration") if isinstance(raw.get("videoGeneration"), dict) else None
+        result.append(
+            WorkBuddyMediaModel(
+                id=model_id,
+                name=str(name),
+                tags=tag_list,
+                video_generation=video_config,
+            )
+        )
+    return result
+
+
+def select_media_models(models: Sequence[Any], tags: Sequence[str]) -> List[Any]:
+    wanted = set(tags)
+    return [model for model in models if wanted.intersection(model.tags)]
+
+
+def image_model_choices(models: Sequence[Any], tag: str, region: str = "cn") -> List[Any]:
+    """Choices for one image tag, adding the CN watermark-free model."""
+    from .constants import IMAGE_MODEL_NO_WATERMARK, IMAGE_TAG_TEXT_TO_IMAGE
+    from .models import WorkBuddyMediaModel
+
+    group = [model for model in models if tag in model.tags]
+    if not group or region != "cn" or tag != IMAGE_TAG_TEXT_TO_IMAGE:
+        return group
+    if any(model.id == IMAGE_MODEL_NO_WATERMARK for model in group):
+        return group
+    return group + [
+        WorkBuddyMediaModel(
+            id=IMAGE_MODEL_NO_WATERMARK,
+            name="Hunyuan Image v3.0（无水印）",
+            tags=[IMAGE_TAG_TEXT_TO_IMAGE],
+        )
+    ]
+
+
+def pick_media_model(models: Sequence[Any], requested: Optional[str], tag: str) -> Any:
+    choices = [model for model in models if tag in model.tags]
+    if not choices:
+        raise ValueError(f"No WorkBuddy media model supports tag {tag}")
+    if requested:
+        for model in choices:
+            if model.id == requested:
+                return model
+        available = ", ".join(model.id for model in choices)
+        raise ValueError(f"Model {requested} is not available for {tag}; available: {available}")
+    return choices[0]

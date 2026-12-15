@@ -23,6 +23,10 @@
 | 其他命令 | `/workbuddy status`、`/workbuddy accounts`、`/workbuddy models [cn|global]` |
 | 账号池 | 配置 `pool_enabled: true` 时，请求失败按可重试错误自动切换同区其他账号 |
 | 加密凭据 | 检测 `$wbEncrypted` 字段；设置了 `WORKBUDDY_APP_EXECUTABLE`（或自动找到桌面端）时向 App 取密钥解密，否则明确报错而非误报未登录 |
+| 生图 / 改图 | `workbuddy_draw_image` 工具：文生图与图生图（`/v2/images/generations`、`/v2/images/edits`），支持本地路径 / file:// / http(s) / data URL 输入，记录实扣积分；**默认关闭**（会真实扣费） |
+| 生视频 | `workbuddy_draw_video` 工具：文生视频 / 首尾帧 / 参考素材模式（`/v2/videos/generations` + `/v2/videos/tasks` 轮询），下载到本地 `.mp4`；**默认关闭**（会真实扣费） |
+| 联网搜索 | `workbuddy_web_search` 工具与 `/workbuddy search <query>`：走 WorkBuddy 登录态的 `/agenttool/v1/search` 结构化检索 |
+| 签到 / 福利 | `/workbuddy checkin [cn\|global]` 每日签到；`/workbuddy benefits [cn\|global]` 查看福利活动；`/workbuddy claim <compensation\|gift> [cn\|global]` 领取权益；配置 `auto_checkin: true` 可在启动时自动签到 |
 
 ## 安装
 
@@ -51,6 +55,9 @@ qwenpaw plugin list
 | `private_data` | 读环境/默认 `true` | 是否向 WorkBuddy 声明 `X-Private-Data` |
 | `accounts` | - | 显式账号列表（`access_token` / `refresh_token` / `domain` / `uid` / `uin` 等），适合服务器没有桌面端时 |
 | `access_token` 等 | - | 顶层显式单账号凭据（配合 `domain`） |
+| `auto_checkin` | `false` | 启动时自动执行每日签到 |
+| `video_poll_interval` | `5` | 生视频任务轮询间隔（秒） |
+| `video_poll_timeout` | `540` | 生视频任务轮询总超时（秒） |
 
 ## 环境变量
 
@@ -58,6 +65,22 @@ qwenpaw plugin list
 - `WORKBUDDY_APP_EXECUTABLE`：指定 WorkBuddy 桌面端可执行文件（用于解密加密凭据字段）；
 - `WORKBUDDY_CN_BASE`：同 `cn_base`；
 - `DSH_WORKBUDDY_PRIVATE_DATA`：`on` / `off` 覆盖隐私声明头。
+
+## 命令一览
+
+```text
+/workbuddy status
+/workbuddy accounts
+/workbuddy credits [cn|global]
+/workbuddy models [cn|global]
+/workbuddy checkin [cn|global]
+/workbuddy benefits [cn|global]
+/workbuddy claim <compensation|gift> [cn|global]
+/workbuddy search <query>
+```
+
+工具：`workbuddy_credits`、`workbuddy_web_search`（默认开启）；`workbuddy_draw_image`、
+`workbuddy_draw_video`（默认关闭，开启会真实扣费）。
 
 ## 工作流程
 
@@ -72,11 +95,13 @@ QwenPaw OpenAIProvider/Formatter
 
 ## 已知限制
 
-- 仅移植了原插件的核心链路：模型供应商、模型目录、凭据读取/刷新、积分查询与账号池切换。
-  原插件里的生图/生视频工具、联网搜索、CodeBuddy CLI 路线、扫码登录、自动签到、GUI 设置面板
-  尚未移植。
+- 生图/生视频工具默认关闭：请在 QwenPaw 的工具设置中为需要的 agent 开启 `workbuddy_draw_image`
+  / `workbuddy_draw_video`，开启后会真实扣除 WorkBuddy 积分。
+- 尚未移植：CodeBuddy CLI 路线（`codebuddy_ask` / `/codebuddy`）、扫码登录与凭据导入导出、
+  GUI 设置面板、模型可用性实测与繁忙徽标。
 - 图片输入能力沿用目录的 `supportsImages`（`disabledMultimodal: true` 否决）；原插件的手工核验表
   没有移植，可在模型设置里自行调整。
+- 生图 `size: auto` 当前按默认 `1024x1024` 处理，不按输入图尺寸自动推导。
 - 加密凭据解密依赖桌面端原生模块，未安装桌面端或无法找到可执行文件时只能使用明文凭据/配置凭据。
 - WorkBuddy 上游接口非官方，可能随客户端版本变化而失效。
 
