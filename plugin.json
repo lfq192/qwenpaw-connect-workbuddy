@@ -1,19 +1,20 @@
 {
   "id": "qwenpaw-connect-workbuddy",
   "name": "QwenPaw Connect WorkBuddy",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "general",
-  "description": "把本机登录的 WorkBuddy 模型（国内版与国际版）接入 QwenPaw，支持模型目录/积分倍率、凭据自动读取与刷新、只读积分查询与 /workbuddy 命令。移植自 dingminhua/dsh-connect-workbuddy。",
+  "description": "把本机登录的 WorkBuddy 模型（国内版与国际版）接入 QwenPaw，支持模型目录/积分倍率、凭据自动读取与刷新、只读积分查询、/workbuddy 命令，以及 Console 侧边栏页面与输入框积分胶囊。移植自 dingminhua/dsh-connect-workbuddy。",
   "description_i18n": {
-    "zh-CN": "把本机登录的 WorkBuddy 模型（国内版与国际版）接入 QwenPaw，支持模型目录/积分倍率、凭据自动读取与刷新、只读积分查询与 /workbuddy 命令。",
-    "en-US": "Connect locally signed-in WorkBuddy models (CN and Global) to QwenPaw with model catalog/credit multipliers, credential discovery and refresh, read-only credits query and /workbuddy command."
+    "zh-CN": "把本机登录的 WorkBuddy 模型（国内版与国际版）接入 QwenPaw，支持模型目录/积分倍率、凭据自动读取与刷新、只读积分查询、/workbuddy 命令，以及 Console 侧边栏页面与输入框积分胶囊。移植自 dingminhua/dsh-connect-workbuddy。",
+    "en-US": "Connect locally signed-in WorkBuddy models (CN and Global) to QwenPaw with model catalog/credit multipliers, credential discovery and refresh, read-only credits query, /workbuddy commands, and a Console sidebar page plus composer credits capsule. Ported from dingminhua/dsh-connect-workbuddy."
   },
   "author": "lfq192 (port of dingminhua/dsh-connect-workbuddy)",
   "license": "MIT",
   "homepage": "https://github.com/lfq192/qwenpaw-connect-workbuddy",
   "repository": "https://github.com/lfq192/qwenpaw-connect-workbuddy",
   "entry": {
-    "backend": "plugin.py"
+    "backend": "plugin.py",
+    "frontend": "frontend/index.js"
   },
   "qwenpaw_version": {
     "min": "2.2.0",

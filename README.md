@@ -34,6 +34,8 @@
 | 本地设置面板 | 插件运行一个本地 HTTP 设置面板（默认 `127.0.0.1:17890`，带访问 token）。`/workbuddy panel` 获取 URL；页面可查看/切换账号、刷新模型目录、查询积分、批量签到、维护账号池/自动签到等设置，设置保存到插件数据目录 `settings.json` |
 | 模型可用性实测 | `/workbuddy probe <model> [cn|global] [tokens]` 与设置面板模型页「测试」按钮：发真实体积请求（默认 25k 输入 token，会扣少量积分），返回可用/限流/繁忙/凭据被拒等结果，并从 429 响应体解析上游恢复时间 |
 | 诊断与登出 | `/workbuddy doctor` 输出版本、面板、Shim、CLI bridge、各区域凭据与目录探测结果；`/workbuddy logout [cn|global] [account_id]` 删除插件 vault 凭据（不影响桌面端登录） |
+| Console 设置页 | 前端扩展在 QwenPaw 设置侧边栏的「插件」分组添加 **WorkBuddy** 页面（路径 `/workbuddy`）：查看各区域当前账号与剩余积分、切换账号、刷新积分、切换账号池/自动签到开关、打开本地设置面板 |
+| 输入框积分胶囊 | 在聊天输入框前缀与侧边栏底部显示只读积分胶囊（国内版/国际版分别显示，5 分钟缓存，点击立即刷新）；由插件内置 `/api/workbuddy/*` 鉴权接口提供数据，不暴露任何 token |
 
 ## 安装
 
@@ -46,7 +48,8 @@ qwenpaw plugin list
 
 安装后热加载，无需重启。在 QwenPaw 的「模型 / 供应商」中会出现 **WorkBuddy 国内版**
 与 **WorkBuddy 国际版**；插件启动时会在后台自动同步模型目录（也可在供应商页手动刷新模型）。
-选中模型即可对话。
+选中模型即可对话。插件还会在 QwenPaw 设置侧边栏「插件」分组里增加 **WorkBuddy** 页面，
+并在聊天输入框前缀与侧边栏底部显示积分胶囊（只读，点击刷新）。
 
 ## 配置
 
@@ -103,6 +106,18 @@ qwenpaw plugin list
 工具：`workbuddy_credits`、`workbuddy_web_search`（默认开启）；`workbuddy_draw_image`、
 `workbuddy_draw_video`（默认关闭，开启会真实扣费）。
 
+## 内置 API（Console 前端使用）
+
+插件注册了需要 QwenPaw 登录鉴权的 `/api/workbuddy/*` JSON 接口（供设置页与积分胶囊使用）：
+
+| 路径 | 说明 |
+| --- | --- |
+| `GET /api/workbuddy/summary[?refresh=1]` | 各区域登录状态、当前账号、积分快照、面板/Shim 运行状态、设置摘要（默认缓存 5 分钟） |
+| `GET /api/workbuddy/accounts?region=cn\|global` | 账号列表（仅标签/ID/来源/到期时间，不含 token） |
+| `POST /api/workbuddy/select` | 切换当前区域账号（写入插件 `settings.json`） |
+| `GET /api/workbuddy/settings` / `POST /api/workbuddy/settings` | 读取/保存账号池、自动签到、区域账号选择 |
+| `GET /api/workbuddy/models?region=cn\|global[&refresh=1]` | 读取模型目录与倍率（复用缓存） |
+
 ## 工作流程
 
 ```text
@@ -118,7 +133,8 @@ QwenPaw OpenAIProvider/Formatter
 
 - 生图/生视频工具默认关闭：请在 QwenPaw 的工具设置中为需要的 agent 开启 `workbuddy_draw_image`
   / `workbuddy_draw_video`，开启后会真实扣除 WorkBuddy 积分。
-- 尚未移植：DSH 的侧边栏/输入框胶囊界面。
+- DSH 的模型选择器内联模型标签与活动徽标没有一一复刻；本移植以「Console 设置页 + 输入框前缀胶囊 + 侧边栏底部积分卡片」呈现账号与只读积分信息。
+- Console 前端扩展依赖 QwenPaw 前端插件 API（`window.QwenPaw`）；旧版 QwenPaw 若未提供 `chat.sender.addPrefix` / `slot.fill` / `registerRoutes`，对应入口会自动跳过，后端 Provider 与命令仍可用。
 - 本地设置面板为独立本地 Web 服务，不是 QwenPaw 内嵌页面；默认只监听 `127.0.0.1`，所有接口需 URL 中的 token（或 `X-WorkBuddy-Panel-Token` 头）。
 - 图片输入能力沿用目录的 `supportsImages`（`disabledMultimodal: true` 否决）；原插件的手工核验表
   没有移植，可在模型设置里自行调整。

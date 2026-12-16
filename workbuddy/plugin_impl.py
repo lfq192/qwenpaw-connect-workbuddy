@@ -499,6 +499,20 @@ class WorkBuddyPlugin:
         config = dict(getattr(api, "config", None) or {})
         state = configure(plugin_id, config, data_dir)
 
+        try:
+            from .api import clear_credits_cache, router as workbuddy_api_router
+
+            clear_credits_cache()
+            register_router = getattr(api, "register_http_router", None)
+            if callable(register_router):
+                register_router(
+                    workbuddy_api_router,
+                    prefix="/workbuddy",
+                    tags=["workbuddy"],
+                )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("workbuddy: native API registration failed: %s", exc)
+
         shim = WorkBuddyShim(plugin_id)
 
         def _setup_shim() -> None:
